@@ -26,7 +26,9 @@ def test_required_contribution_monotonic():
 
 
 def test_plan_status_ahead_and_behind():
-    start = date(date.today().year, 1, 1)
+    """Регресс: план стартовал 1 января — к декабрю (11 месяцев взносов и роста) план 12 млн обгонял «опережающий»
+    факт 14 млн, и тест падал в зависимости от даты. Старт — начало текущего месяца: сравнение с планом «на сейчас»."""
+    start = date.today().replace(day=1)
     ahead = F.plan_status(BASE, 14_000_000, 700_000, start, 12_000_000, 620_000, date.today().year + 15)
     behind = F.plan_status(BASE, 10_000_000, 500_000, start, 12_000_000, 620_000, date.today().year + 15)
     assert ahead.ahead_rub > 0 > behind.ahead_rub

@@ -47,7 +47,7 @@ import config_migrate as CM
 from osutil import native_keys, IS_MAC
 
 from ui_common import APP_NAME, get_token, ensure_config
-from widgets import BusySpinner, is_running, note, scroll_wrap, stop_workers
+from widgets import BusySpinner, exit_process, is_running, note, scroll_wrap, stop_workers
 from workers import FairPriceWorker, LoadWorker
 from screens.history import HistoryMixin
 from screens.news import NewsMixin
@@ -557,7 +557,8 @@ class MainWindow(HistoryMixin, NewsMixin, ExecSummaryMixin, IdeasMixin, PrivacyM
             return
         self.save_layout()
         self.auto_timer.stop()
-        stop_workers([getattr(self, n, None) for n in self.WORKERS], 8000, terminate=True)
+        # общий срок 3 с; не успевшие — паркуются, процесс завершит exit_process (не terminate: вешал выход)
+        stop_workers([getattr(self, n, None) for n in self.WORKERS], 3000)
         if self.settings_win is not None:
             self.settings_win.close()
         if getattr(self, "about_win", None) is not None:
@@ -1099,7 +1100,7 @@ def main() -> None:
         w.status.setText(f"Снапшот: {Path(args.snapshot).name}")
         w.render()
     w.show()
-    sys.exit(app.exec())
+    exit_process(app.exec())
 
 
 if __name__ == "__main__":

@@ -16,7 +16,14 @@
 - **Keychain `SecAuthFailure` в собранном .app** — `codesign` выполнялся до правки `Info.plist`, подпись
   становилась невалидной. Порядок исправлен; `keyring` заменён на `/usr/bin/security`.
 - **SIGABRT при выходе** — уничтожался живой `QThread`. Все воркеры перечислены в `MainWindow.WORKERS`;
-  `closeEvent`: `requestInterruption` → `wait(8000)` → `terminate`.
+  `closeEvent`: `requestInterruption` → `wait`.
+- **Зависание при выходе на macOS** (spindump: `Py_FinalizeEx` → `threading._shutdown` → `lock.release` →
+  `__psynch_mutexwait`, кроме главного потока никого нет) — воркер, висевший в сетевом запросе, через 8 с убивался
+  `QThread.terminate()`. Это `pthread_cancel`: он срабатывает внутри ожидания блокировки Python, и мьютекс
+  блокировки остаётся занятым навсегда — финализация на нём вставала. К тому же срок был на каждый воркер по очереди
+  (до 80 с). Теперь `stop_workers`: общий срок (3 с), не успевшие не убиваются, а паркуются (`widgets._STRAGGLERS`,
+  отвязаны от родителя), и `exit_process` завершает процесс через `os._exit`, если они ещё живы. `terminate()`
+  запрещён (тест `test_shutdown.py`).
 - **DMG не собирался** — `set -e` + `grep` без совпадений (код 1); позже — отсутствие сертификата.
 - **PermissionError к iCloud Drive** — TCC; работаем локально и показываем баннер со ссылкой в настройки.
 - **Настройки шире экрана** — длинные подписи в `QFormLayout`; решено `_note` с `Ignored`-шириной.

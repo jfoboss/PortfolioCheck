@@ -153,16 +153,56 @@ def note(text: str = "", gray: bool = True, rich: bool = False, ignore_width: bo
     return lbl
 
 
-def stop_workers(workers, ms: int = 8000, interrupt: bool = True, terminate: bool = False) -> None:
+_STRAGGLERS: list = []     # потоки, не успевшие остановиться за срок: ссылка держит QThread живым (см. stop_workers)
+
+
+def stop_workers(workers, ms: int = 8000, interrupt: bool = True) -> list:
     """Остановить фоновые потоки перед уничтожением окна: Qt вызывает abort() (SIGABRT), если QThread ещё жив.
-    interrupt — сначала попросить (воркеры проверяют флаг между запросами); terminate — крайняя мера по таймауту."""
+    interrupt — сначала попросить (воркеры проверяют флаг между запросами). ms — общий срок на всех, а не на
+    каждого: потоки останавливаются параллельно, и десять воркеров не держат выход 80 секунд.
+
+    Не успевшие остановиться НЕ убиваются: terminate() — это pthread_cancel, он срабатывает внутри ожидания
+    блокировки Python и оставляет её мьютекс занятым навсегда; при выходе Py_Finalize вставал на нём намертво
+    (зависание на macOS). Такие потоки «паркуются»: отвязываются от родителя и остаются в _STRAGGLERS, чтобы
+    QThread не уничтожился живым; дорабатывают сами. Выход при живых потоках — exit_process(). Возвращает их."""
     import logging
+    import time
     alive = [w for w in workers if is_running(w)]
     if interrupt:
         for w in alive:
             w.requestInterruption()
+    deadline = time.monotonic() + ms / 1000
     for w in alive:
-        if not w.wait(ms) and terminate:
-            logging.getLogger("portfolio").warning("поток %s не остановился за %d мс — завершаю принудительно",
-                                                   type(w).__name__, ms)
-            w.terminate(); w.wait(2000)
+        w.wait(max(0, int((deadline - time.monotonic()) * 1000)))
+    left = [w for w in alive if w.isRunning()]
+    _STRAGGLERS[:] = [w for w in _STRAGGLERS if is_running(w)]
+    for w in left:
+        logging.getLogger("portfolio").warning("поток %s не остановился за %d мс — оставлен доработать в фоне",
+                                               type(w).__name__, ms)
+        w.setParent(None)              # родитель (окно, карточка) уничтожится — живой поток не должен уйти с ним
+        if w not in _STRAGGLERS:
+            _STRAGGLERS.append(w)
+    return left
+
+
+def stragglers() -> list:
+    """Запаркованные потоки, которые всё ещё работают."""
+    return [w for w in _STRAGGLERS if is_running(w)]
+
+
+def exit_process(code: int) -> None:
+    """Выход из программы. Если остались запаркованные потоки (висят в сетевом запросе) — без финализации Python:
+    os._exit. Обычный sys.exit ждал бы их в threading._shutdown, а уничтожение живого QThread — это abort()."""
+    import logging
+    import os
+    import sys
+    left = stragglers()
+    if not left:
+        sys.exit(code)
+    logging.getLogger("portfolio").warning("выход: ещё работают потоки (%s) — завершаю процесс без ожидания",
+                                           ", ".join(type(w).__name__ for w in left))
+    logging.shutdown()
+    for stream in (sys.stdout, sys.stderr):      # в собранной программе без консоли их может не быть
+        if stream is not None:
+            stream.flush()
+    os._exit(code)
